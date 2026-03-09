@@ -23,7 +23,7 @@ void Radio::setup() {
   ASSERT_SETUP(this->packet_queue_ = xQueueCreate(3, sizeof(Packet *)));
 
   ASSERT_SETUP(xTaskCreate((TaskFunction_t)this->receiver_task, "radio_recv",
-                           3 * 1024, this, 2, &(this->receiver_task_handle_)));
+                           4 * 1024, this, 24, &(this->receiver_task_handle_)));
 
   ESP_LOGI(TAG, "Receiver task created [%p]", this->receiver_task_handle_);
 
@@ -35,9 +35,6 @@ void Radio::loop() {
   Packet *p;
   if (xQueueReceive(this->packet_queue_, &p, 0) != pdPASS)
     return;
-
-  // ESP_LOGI(TAG, "Have RAW data from radio (%zu bytes)",
-  //          p->calculate_payload_size());
 
   auto frame = p->convert_to_frame();
 
@@ -76,32 +73,38 @@ void Radio::wakeup_receiver_task_from_isr(TaskHandle_t *arg) {
 }
 
 void Radio::receive_frame() {
-  if (!ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(60000))) {
+  if (!ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(2000))) {
     this->radio->restart_rx();
     return;
   }
 
   auto packet = std::make_unique<Packet>();
 
-  if (!this->radio->read_in_task(packet->rx_data_ptr(), packet->rx_capacity(), 0))
+  if (!this->radio->read_in_task(packet->rx_data_ptr(), packet->rx_capacity(), 0)) {
+    this->radio->restart_rx();
     return;
+  }
 
-  if (!packet->calculate_payload_size())
+  if (!packet->calculate_payload_size()) {
+    this->radio->restart_rx();
     return;
+  }
 
-  if (!this->radio->read_in_task(packet->rx_data_ptr(), packet->rx_capacity(), 3))
+  if (!this->radio->read_in_task(packet->rx_data_ptr(), packet->rx_capacity(), 3)) {
+    this->radio->restart_rx();
     return;
+  }
 
   packet->set_rssi(this->radio->get_rssi());
   auto packet_ptr = packet.get();
 
   if (xQueueSend(this->packet_queue_, &packet_ptr, 0) == pdTRUE) {
-    ESP_LOGV(TAG, "Queue items: %zu",
-             uxQueueMessagesWaiting(this->packet_queue_));
-    ESP_LOGV(TAG, "Queue send success");
     packet.release();
-  } else
+  } else {
     ESP_LOGW(TAG, "Queue send failed");
+  }
+
+  this->radio->restart_rx();
 }
 
 void Radio::receiver_task(Radio *arg) {

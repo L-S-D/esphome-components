@@ -22,7 +22,9 @@ Packet::Packet() { this->data_.reserve(WMBUS_PREAMBLE_SIZE); }
 LinkMode Packet::link_mode() {
   if (this->link_mode_ == LinkMode::UNKNOWN)
     if (this->data_.size())
-      if (this->data_[0] == WMBUS_MODE_C_PREAMBLE)
+      if (this->data_[0] == WMBUS_MODE_C_PREAMBLE &&
+          (this->data_[1] == WMBUS_BLOCK_A_PREAMBLE ||
+           this->data_[1] == WMBUS_BLOCK_B_PREAMBLE))
         this->link_mode_ = LinkMode::C1;
       else
         this->link_mode_ = LinkMode::T1;

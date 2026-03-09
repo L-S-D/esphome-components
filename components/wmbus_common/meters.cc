@@ -819,7 +819,7 @@ bool MeterCommonImplementation::handleTelegram(
   triggerUpdate(&t);
 
   if (out_analyzed != NULL)
-    *out_analyzed = t;
+    *out_analyzed = std::move(t);
   return true;
 }
 

@@ -892,16 +892,6 @@ void Telegram::addExplanationAndIncrementPos(std::vector<uchar>::iterator &pos,
                                              int len, KindOfData k,
                                              Understanding u, const char *fmt,
                                              ...) {
-  char buf[1024];
-  buf[1023] = 0;
-
-  va_list args;
-  va_start(args, fmt);
-  vsnprintf(buf, 1023, fmt, args);
-  va_end(args);
-
-  Explanation e(parsed.size(), len, buf, k, u);
-  explanations.push_back(e);
   parsed.insert(parsed.end(), pos, pos + len);
   pos += len;
 }
@@ -909,62 +899,16 @@ void Telegram::addExplanationAndIncrementPos(std::vector<uchar>::iterator &pos,
 void Telegram::setExplanation(std::vector<uchar>::iterator &pos, int len,
                               KindOfData k, Understanding u, const char *fmt,
                               ...) {
-  char buf[1024];
-  buf[1023] = 0;
-
-  va_list args;
-  va_start(args, fmt);
-  vsnprintf(buf, 1023, fmt, args);
-  va_end(args);
-
-  Explanation e(std::distance(frame.begin(), pos), len, buf, k, u);
-  explanations.push_back(e);
 }
 
 void Telegram::addMoreExplanation(int pos, std::string json) {
-  addMoreExplanation(pos, " (%s)", json.c_str());
 }
 
 void Telegram::addMoreExplanation(int pos, const char *fmt, ...) {
-  char buf[1024];
-
-  buf[1023] = 0;
-
-  va_list args;
-  va_start(args, fmt);
-  vsnprintf(buf, 1023, fmt, args);
-  va_end(args);
-
-  bool found = false;
-  for (auto &p : explanations) {
-    if (p.pos == pos) {
-      // Append more information.
-      p.info = p.info + buf;
-      // Since we are adding more information, we assume that we have a full
-      // understanding.
-      p.understanding = Understanding::FULL;
-      found = true;
-    }
-  }
-
-  if (!found) {
-    debug("(wmbus) warning: cannot find offset %d to add more explanation "
-          "\"%s\"\n",
-          pos, buf);
-  }
 }
 
 void Telegram::addSpecialExplanation(int offset, int len, KindOfData k,
                                      Understanding u, const char *fmt, ...) {
-  char buf[1024];
-  buf[1023] = 0;
-
-  va_list args;
-  va_start(args, fmt);
-  vsnprintf(buf, 1023, fmt, args);
-  va_end(args);
-
-  explanations.push_back({offset, len, buf, k, u});
 }
 
 bool expectedMore(int line) {

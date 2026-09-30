@@ -192,7 +192,10 @@ const char *SX1262::get_name() { return TAG; }
 
 uint16_t SX1262::get_irq_status() {
   uint8_t status[3] = {0};
-  this->wait_busy();
+  if (!this->wait_busy()) {
+    ESP_LOGE(TAG, "get_irq_status: BUSY timeout");
+    return 0;
+  }
   this->delegate_->begin_transaction();
   this->delegate_->transfer(RADIOLIB_SX126X_CMD_GET_IRQ_STATUS);
   status[0] = this->delegate_->transfer(0x00);  // NOP

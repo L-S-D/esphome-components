@@ -108,7 +108,10 @@ uint8_t RadioTransceiver::spi_transaction(uint8_t operation, uint8_t address,
 // SX1262-style SPI command (command-based, waits for BUSY)
 uint8_t RadioTransceiver::spi_command(uint8_t command,
                                       std::initializer_list<uint8_t> data) {
-  this->wait_busy();
+  if (!this->wait_busy()) {
+    ESP_LOGE(TAG, "spi_command(0x%02X): BUSY timeout, aborting", command);
+    return 0;
+  }
 
   this->delegate_->begin_transaction();
   auto rval = this->delegate_->transfer(command);
@@ -121,7 +124,11 @@ uint8_t RadioTransceiver::spi_command(uint8_t command,
 void RadioTransceiver::spi_read_frame(uint8_t command,
                                       std::initializer_list<uint8_t> data,
                                       uint8_t *buffer, size_t length) {
-  this->wait_busy();
+  if (!this->wait_busy()) {
+    ESP_LOGE(TAG, "spi_read_frame(0x%02X): BUSY timeout, aborting", command);
+    memset(buffer, 0, length);
+    return;
+  }
 
   this->delegate_->begin_transaction();
   this->delegate_->transfer(command);

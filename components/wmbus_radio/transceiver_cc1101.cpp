@@ -13,11 +13,9 @@ void CC1101::setup() {
   this->common_setup();
 
   ESP_LOGV(TAG, "Setup");
-  ESP_LOGVV(TAG, "reset");
-  this->reset();
 
-  // Software reset via SRES strobe
-  ESP_LOGVV(TAG, "software reset");
+  // CC1101 has no hardware reset pin — skip hardware reset, use software reset only
+  ESP_LOGVV(TAG, "software reset (SRES)");
   this->strobe(CC1101_SRES);
   delay(10);
 
@@ -56,7 +54,7 @@ void CC1101::setup() {
   // Packet control 1: No address check, no append status, no CRC autoflush
   this->write_register(CC1101_PKTCTRL1, 0x00);
   // Packet control 0: Variable packet length, no whitening, no CRC
-  this->write_register(CC1101_PKTCTRL0, 0x00);
+  this->write_register(CC1101_PKTCTRL0, 0x02);
 
   // No device address filtering
   this->write_register(CC1101_ADDR, 0x00);
@@ -69,10 +67,8 @@ void CC1101::setup() {
   this->write_register(CC1101_FSCTRL0, 0x00);
 
   ESP_LOGVV(TAG, "setting radio frequency");
-  // Frequency: 868.95 MHz
-  // FREQ = (f_carrier * 2^16) / f_xtal = (868950000 * 65536) / 26000000 = 0x216BD0
-  const uint32_t frequency = 868950000;
-  uint32_t freq_reg = ((uint64_t)frequency << 16) / F_XTAL;
+  // FREQ = (f_carrier * 2^16) / f_xtal
+  uint32_t freq_reg = ((uint64_t)this->frequency_hz_ << 16) / F_XTAL;
   this->write_register(CC1101_FREQ2, BYTE(freq_reg, 2));
   this->write_register(CC1101_FREQ1, BYTE(freq_reg, 1));
   this->write_register(CC1101_FREQ0, BYTE(freq_reg, 0));
@@ -256,20 +252,78 @@ void CC1101::restart_rx() {
 }
 
 int8_t CC1101::get_rssi() {
-  // Convert RSSI_dec to dBm
-  // RSSI_dBm = (RSSI_dec / 2) - RSSI_offset
-  // RSSI_offset is typically 74 for 868 MHz
-  int8_t rssi_dec = this->last_rssi_;
+  // Convert RSSI_dec to dBm: RSSI_dBm = (RSSI_dec / 2) - RSSI_offset
+  // RSSI offset per TI DN505: 74 dBm for 868 MHz, 76 dBm for 433 MHz
+  int8_t rssi_offset = (this->frequency_hz_ < 600000000u) ? 76 : 74;
+  uint8_t rssi_dec = this->last_rssi_;
   int16_t rssi_dbm;
   if (rssi_dec >= 128) {
-    rssi_dbm = ((int16_t)(rssi_dec - 256) / 2) - 74;
+    rssi_dbm = ((int16_t)(rssi_dec - 256) / 2) - rssi_offset;
   } else {
-    rssi_dbm = (rssi_dec / 2) - 74;
+    rssi_dbm = (rssi_dec / 2) - rssi_offset;
   }
   return (int8_t)rssi_dbm;
 }
 
 const char *CC1101::get_name() { return TAG; }
+
+bool CC1101::read_in_task(uint8_t *buffer, size_t length, uint32_t offset) {
+  size_t total = 0;
+  uint32_t last_progress = millis();
+
+  while (total < length) {
+    // Check for FIFO overflow
+    uint8_t rxbytes_raw = this->read_status_register(CC1101_RXBYTES);
+    if (rxbytes_raw & 0x80) {
+      ESP_LOGW(TAG, "RX FIFO overflow");
+      this->restart_rx();
+      return false;
+    }
+
+    uint8_t available = rxbytes_raw & 0x7F;
+    size_t remaining = length - total;
+
+    if (available > 0) {
+      // CC1101 errata: don't empty FIFO completely when more data expected
+      size_t to_read = (remaining > 1 && available > 1)
+                       ? std::min((size_t)(available - 1), remaining)
+                       : std::min((size_t)available, remaining);
+
+      if (to_read > 0) {
+        if (total == 0 && offset == 0) {
+          this->last_rssi_ = (int8_t)this->read_status_register(CC1101_RSSI);
+        }
+        this->read_burst(CC1101_RXFIFO, buffer + total, to_read);
+        total += to_read;
+        last_progress = millis();
+      }
+    }
+
+    // Check end-of-packet via MARCSTATE (IDLE or RX_END = packet done)
+    if (total > 0 && total < length) {
+      uint8_t marcstate = this->read_status_register(CC1101_MARCSTATE) & 0x1F;
+      if (marcstate == CC1101_MARCSTATE_IDLE || marcstate == CC1101_MARCSTATE_RX_END) {
+        // Packet finished, drain remaining FIFO
+        uint8_t final_bytes = this->read_status_register(CC1101_RXBYTES) & 0x7F;
+        if (final_bytes > 0 && total + final_bytes <= length) {
+          this->read_burst(CC1101_RXFIFO, buffer + total, final_bytes);
+          total += final_bytes;
+        }
+        break;
+      }
+    }
+
+    // Timeout: 500ms without progress
+    if (millis() - last_progress > 500) {
+      ESP_LOGW(TAG, "RX timeout after %lu bytes (need %lu)", (unsigned long)(total + offset), (unsigned long)(length + offset));
+      return false;
+    }
+
+    delayMicroseconds(200);
+  }
+
+  return (total == length);
+}
 
 } // namespace wmbus_radio
 } // namespace esphome

@@ -64,20 +64,51 @@ void Radio::loop() {
 }
 
 void Radio::wakeup_receiver_task_from_isr(TaskHandle_t *arg) {
-  BaseType_t xHigherPriorityTaskWoken;
+  BaseType_t xHigherPriorityTaskWoken = pdFALSE;
   vTaskNotifyGiveFromISR(*arg, &xHigherPriorityTaskWoken);
   portYIELD_FROM_ISR(xHigherPriorityTaskWoken);
 }
 
 void Radio::receive_frame() {
-  if (!ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(2000))) {
+  // A radio may ask for its receiver to be restarted at a short interval while it
+  // waits for a frame (CC1101 does, as version_3 did). It is only restarted while idle,
+  // never once a sync word or FIFO data was seen. The overall 60 s timeout is kept.
+  const uint32_t refresh_ms = this->radio->idle_refresh_interval_ms();
+  uint32_t got = 0;
+  if (refresh_ms == 0) {
+    // Fork (L-S-D): Empfaenger ohne eigenes Idle-Intervall (SX1262, Heltec V3)
+    // wie bisher alle 2 s neu starten statt erst nach 60 s (7bb251f, im Betrieb erprobt).
+    got = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(2000));
+  } else {
+    const uint32_t start = millis();
+    while (true) {
+      got = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(refresh_ms));
+      if (got)
+        break;
+      if (this->radio->idle_restart_ready()) {
+        // An interrupt may have arrived during the check: keep that packet.
+        got = ulTaskNotifyTake(pdTRUE, 0);
+        if (got)
+          break;
+        this->radio->restart_rx();
+      }
+      if (millis() - start >= 60000)
+        break;
+    }
+  }
+  if (!got) {
     this->radio->restart_rx();
     return;
   }
 
   auto packet = std::make_unique<Packet>();
 
-  if (!this->radio->read_in_task(packet->rx_data_ptr(), packet->rx_capacity(), 0)) {
+  // rx_capacity() grows the buffer to its capacity, and rx_data_ptr() points
+  // at its end, so the pointer must be taken first. As two arguments of one
+  // call their evaluation order would be unspecified.
+  uint8_t *data = packet->rx_data_ptr();
+  size_t capacity = packet->rx_capacity();
+  if (!this->radio->read_in_task(data, capacity, 0)) {
     this->radio->restart_rx();
     return;
   }
@@ -87,7 +118,9 @@ void Radio::receive_frame() {
     return;
   }
 
-  if (!this->radio->read_in_task(packet->rx_data_ptr(), packet->rx_capacity(), 3)) {
+  data = packet->rx_data_ptr();
+  capacity = packet->rx_capacity();
+  if (!this->radio->read_in_task(data, capacity, 3)) {
     this->radio->restart_rx();
     return;
   }
